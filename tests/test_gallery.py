@@ -40,13 +40,12 @@ def test_example_runs(script: str) -> None:
     }.get(script, "")
     out = subprocess.run(
         [sys.executable, str(EXAMPLES / script)],
-        input=stdin,
+        input=stdin.encode(),  # bytes, so line ends reach the script unchanged on Windows
         capture_output=True,
-        text=True,
         timeout=60,
         check=False,
     )
-    assert out.returncode == 0, out.stderr
+    assert out.returncode == 0, out.stderr.decode(errors="replace")
     assert out.stdout.strip()
 
 

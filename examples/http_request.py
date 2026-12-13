@@ -67,4 +67,5 @@ def parse_request(text: str) -> Request:
 
 
 if __name__ == "__main__":
-    print(parse_request(sys.stdin.read()))
+    # Read bytes: text mode would turn the protocol's CRLF line ends into "\n".
+    print(parse_request(sys.stdin.buffer.read().decode("latin-1")))

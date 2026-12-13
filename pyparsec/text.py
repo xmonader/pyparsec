@@ -7,9 +7,10 @@ import string
 from collections.abc import Callable, Iterable
 from typing import Any, TypeVar
 
-from ._core import Parser, _Err, _Fail, _Ok, and_then, lookahead, many, many1, sep_by
+from ._core import Parser, _Err, _Fail, _Ok, and_then, lookahead, many, many1, sep_by, sep_end_by
 
 __all__ = [
+    "Lexer",
     "alphanumword",
     "any_char",
     "any_of",
@@ -20,7 +21,9 @@ __all__ = [
     "digit",
     "digits",
     "enclosed",
+    "identifier",
     "integer",
+    "keyword",
     "letter",
     "letters",
     "lexeme",
@@ -29,10 +32,13 @@ __all__ = [
     "num_as_int",
     "number",
     "parse_string",
+    "quoted_string",
     "quotedword",
     "regex",
     "satisfy",
+    "skip_space",
     "spaces",
+    "string_literal",
     "surrounded_by",
     "symbol",
     "uletter",
@@ -73,19 +79,23 @@ def char(c: str) -> Parser[str]:
     return Parser(run)
 
 
-def chars(s: str) -> Parser[str]:
+def chars(s: str, *, ignore_case: bool = False) -> Parser[str]:
     """Exactly the string ``s``, matched as a whole.
 
     On a mismatch the error points at the start of ``s``, not at the first
-    differing character.
+    differing character. With ``ignore_case=True`` the value is the text as it
+    appears in the input (``chars("select", ignore_case=True)`` matches ``SELECT``).
     """
     exp = frozenset((repr(s),))
     size = len(s)
+    folded = s.lower()
 
     def run(text: str, pos: int) -> _Ok[str] | _Fail:
         if text.startswith(s, pos):
             return _Ok(s, pos + size, None)
         found = text[pos : pos + size]
+        if ignore_case and found.lower() == folded:
+            return _Ok(found, pos + size, None)
         return _Fail(_Err(pos, exp, repr(found) if found else "end of input"))
 
     return Parser(run)
@@ -255,3 +265,181 @@ quotedword: Parser[str] = (enclosed(char('"'), word, char('"')) | enclosed(char(
 def commaseparated_of(p: Parser[T]) -> Parser[list[T]]:
     """Zero or more ``p`` separated by commas."""
     return sep_by(char(","), p)
+
+
+# --------------------------------------------------------------------------
+# Identifiers, keywords, string literals and comments
+# --------------------------------------------------------------------------
+
+identifier: Parser[str] = regex(r"[^\W\d]\w*", expected="identifier")
+"""A letter or ``_`` followed by letters, digits and ``_`` (Unicode-aware, like Python)."""
+
+
+def keyword(word: str) -> Parser[str]:
+    """The word ``word``, not followed by an identifier character, then any whitespace.
+
+    ``keyword("if")`` matches ``if (`` but not the start of ``iffy``.
+    """
+    return lexeme(regex(re.escape(word) + r"(?!\w)", expected=repr(word)))
+
+
+_ESCAPES = {
+    "n": "\n",
+    "t": "\t",
+    "r": "\r",
+    "b": "\b",
+    "f": "\f",
+    "0": "\0",
+    "\\": "\\",
+    "/": "/",
+    "'": "'",
+    '"': '"',
+}
+_HEX = frozenset(string.hexdigits)
+
+
+def quoted_string(quote: str = '"', expected: str = "string") -> Parser[str]:
+    """A string literal in ``quote`` characters with backslash escapes; the value
+    is the unescaped text.
+
+    Escapes: ``\\n \\t \\r \\b \\f \\0 \\\\ \\/ \\' \\"``, ``\\xHH`` and
+    ``\\uHHHH``. A raw newline inside the string is an error.
+    """
+    if len(quote) != 1:
+        raise ValueError(f"quoted_string() needs a single quote character, got {quote!r}")
+    run_of_plain = re.compile(r"[^" + re.escape(quote) + r"\\\n]+")
+    exp_open = frozenset((expected,))
+    exp_close = frozenset((f"closing {quote!r}",))
+    exp_escape = frozenset(("escape sequence",))
+
+    def run(text: str, pos: int) -> _Ok[str] | _Fail:
+        if pos >= len(text) or text[pos] != quote:
+            return _Fail(_Err(pos, exp_open))
+        out: list[str] = []
+        i = pos + 1
+        size = len(text)
+        while True:
+            m = run_of_plain.match(text, i)
+            if m is not None:
+                out.append(m.group())
+                i = m.end()
+            if i >= size:
+                return _Fail(_Err(i, exp_close, "end of input"))
+            c = text[i]
+            if c == quote:
+                return _Ok("".join(out), i + 1, None)
+            if c == "\n":
+                return _Fail(_Err(i, exp_close, "newline"))
+            # a backslash
+            e = text[i + 1 : i + 2]
+            if e in _ESCAPES:
+                out.append(_ESCAPES[e])
+                i += 2
+                continue
+            width = {"x": 2, "u": 4}.get(e)
+            digits_ = text[i + 2 : i + 2 + width] if width else ""
+            if width and len(digits_) == width and all(d in _HEX for d in digits_):
+                out.append(chr(int(digits_, 16)))
+                i += 2 + width
+                continue
+            found = text[i : i + 2 + (width or 0)]
+            return _Fail(_Err(i, exp_escape, repr(found)))
+
+    return Parser(run)
+
+
+string_literal: Parser[str] = quoted_string('"')
+"""A double-quoted string with backslash escapes; see :func:`quoted_string`."""
+
+
+def skip_space(
+    line_comment: str | None = None,
+    block_comment: tuple[str, str] | None = None,
+) -> Parser[None]:
+    """Skip whitespace and comments. Hidden from error messages.
+
+    ``skip_space(line_comment="#")`` or ``skip_space("//", ("/*", "*/"))``.
+    Block comments do not nest.
+    """
+    parts = [r"\s+"]
+    if line_comment:
+        parts.append(re.escape(line_comment) + r"[^\n]*")
+    if block_comment:
+        start, end = block_comment
+        parts.append(re.escape(start) + r"(?s:.*?)" + re.escape(end))
+    pattern = re.compile("(?:" + "|".join(parts) + ")*")
+
+    def run(text: str, pos: int) -> _Ok[None] | _Fail:
+        m = pattern.match(text, pos)
+        assert m is not None  # a starred pattern always matches
+        if block_comment and text.startswith(block_comment[0], m.end()):
+            return _Fail(_Err(m.end(), frozenset((f"end of comment {block_comment[1]!r}",)), "end of input"))
+        return _Ok(None, m.end(), None)
+
+    return Parser(run)
+
+
+class Lexer:
+    """Token parsers that all skip the same whitespace and comments after themselves.
+
+    .. code-block:: python
+
+        lex = Lexer(line_comment="#")
+        let = lex.keyword("let")
+        name = lex.identifier(reserved={"let", "in"})
+        program = lex.space.then(many(statement))   # skip leading space once
+    """
+
+    def __init__(
+        self,
+        line_comment: str | None = None,
+        block_comment: tuple[str, str] | None = None,
+        *,
+        space: Parser[None] | None = None,
+    ) -> None:
+        self.space: Parser[None] = space if space is not None else skip_space(line_comment, block_comment)
+        """The whitespace-and-comments parser this lexer skips after each token."""
+        self.integer: Parser[int] = self.lexeme(integer)
+        self.number: Parser[int | float] = self.lexeme(number)
+        self.string: Parser[str] = self.lexeme(string_literal)
+
+    def lexeme(self, p: Parser[T]) -> Parser[T]:
+        """``p`` followed by whitespace and comments."""
+        return p.skip(self.space)
+
+    def symbol(self, s: str) -> Parser[str]:
+        """The string ``s`` followed by whitespace and comments."""
+        return self.lexeme(chars(s))
+
+    def keyword(self, word: str) -> Parser[str]:
+        """``word`` not followed by an identifier character, then whitespace and comments."""
+        return self.lexeme(regex(re.escape(word) + r"(?!\w)", expected=repr(word)))
+
+    def identifier(self, reserved: Iterable[str] = ()) -> Parser[str]:
+        """An identifier that is not one of ``reserved``."""
+        banned = frozenset(reserved)
+        return self.lexeme(identifier.filter(lambda s: s not in banned, "identifier"))
+
+    def parens(self, p: Parser[T]) -> Parser[T]:
+        """``p`` in ``( )``."""
+        return p.between(self.symbol("("), self.symbol(")"))
+
+    def brackets(self, p: Parser[T]) -> Parser[T]:
+        """``p`` in ``[ ]``."""
+        return p.between(self.symbol("["), self.symbol("]"))
+
+    def braces(self, p: Parser[T]) -> Parser[T]:
+        """``p`` in ``{ }``."""
+        return p.between(self.symbol("{"), self.symbol("}"))
+
+    def comma_sep(self, p: Parser[T], *, trailing: bool = False) -> Parser[list[T]]:
+        """Zero or more ``p`` separated by commas (and ended by one, if ``trailing``)."""
+        if trailing:
+            return sep_end_by(self.symbol(","), p)
+        return sep_by(self.symbol(","), p)
+
+    def semi_sep(self, p: Parser[T], *, trailing: bool = False) -> Parser[list[T]]:
+        """Zero or more ``p`` separated by semicolons (and ended by one, if ``trailing``)."""
+        if trailing:
+            return sep_end_by(self.symbol(";"), p)
+        return sep_by(self.symbol(";"), p)

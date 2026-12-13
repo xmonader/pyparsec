@@ -258,7 +258,7 @@ def test_many1() -> None:
 def test_method_forms() -> None:
     assert a.many().parse("aa") == Right(["a", "a"], "")
     assert a.many1().parse("a") == Right(["a"], "")
-    assert a.optional().parse("b") == Right(Nothing(), "b")
+    assert a.optional().parse("b") == Right(None, "b")
     assert a.optional("z").parse("b") == Right("z", "b")
     assert digit.sep_by(char(",")).parse("1,2") == Right(["1", "2"], "")
     assert digit.sep_by1(char(",")).parse("1") == Right(["1"], "")

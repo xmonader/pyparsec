@@ -11,6 +11,7 @@ read like ``unexpected 'x', expecting digit or ','``.
 from __future__ import annotations
 
 from collections.abc import Callable, Generator, Iterable
+from dataclasses import dataclass
 from functools import reduce
 from typing import Any, Generic, NoReturn, ParamSpec, TypeVar, overload
 
@@ -121,6 +122,15 @@ def _add_token(out: list[Any], value: object) -> None:
 # --------------------------------------------------------------------------
 # Parser
 # --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Spanned(Generic[T_co]):
+    """A parsed value with the offsets ``[start, end)`` it came from."""
+
+    value: T_co
+    start: int
+    end: int
 
 
 class Parser(Generic[T_co]):
@@ -264,6 +274,75 @@ class Parser(Generic[T_co]):
         """Run this parser, then ``other``; keep this parser's value."""
         return _pair(self, other, _first)
 
+    @overload
+    def starmap(self: Parser[tuple[A]], f: Callable[[A], U]) -> Parser[U]: ...
+    @overload
+    def starmap(self: Parser[tuple[A, B]], f: Callable[[A, B], U]) -> Parser[U]: ...
+    @overload
+    def starmap(self: Parser[tuple[A, B, C]], f: Callable[[A, B, C], U]) -> Parser[U]: ...
+    @overload
+    def starmap(self: Parser[tuple[A, B, C, D]], f: Callable[[A, B, C, D], U]) -> Parser[U]: ...
+    @overload
+    def starmap(self: Parser[tuple[A, B, C, D, E]], f: Callable[[A, B, C, D, E], U]) -> Parser[U]: ...
+    @overload
+    def starmap(self: Parser[tuple[A, B, C, D, E, F]], f: Callable[[A, B, C, D, E, F], U]) -> Parser[U]: ...
+    @overload
+    def starmap(self: Parser[tuple[Any, ...]], f: Callable[..., U]) -> Parser[U]: ...
+    def starmap(self: Parser[tuple[Any, ...]], f: Callable[..., U]) -> Parser[U]:
+        """Call ``f(*value)`` on a tuple value: ``seq(name, eq, value).starmap(Pair)``."""
+
+        def call(args: tuple[Any, ...]) -> U:
+            return f(*args)
+
+        return self.map(call)
+
+    def filter(self, predicate: Callable[[T_co], bool], expected: str) -> Parser[T_co]:
+        """Succeed only if ``predicate(value)`` is true; otherwise fail where this
+        parser started, expecting ``expected``.
+
+        ``identifier.filter(lambda s: s not in KEYWORDS, "identifier")``
+        """
+        fn = self._fn
+        exp = frozenset((expected,))
+
+        def run(text: str, pos: int) -> _Ok[T_co] | _Fail:
+            r = fn(text, pos)
+            if isinstance(r, _Fail):
+                return r
+            if predicate(r.value):
+                return r
+            found = text[pos : r.pos]
+            return _Fail(_Err(pos, exp, repr(found) if found else None))
+
+        return Parser(run)
+
+    def spanned(self) -> Parser[Spanned[T_co]]:
+        """Wrap the value with the offsets it was parsed between.
+
+        Use :func:`line_col` on ``span.start`` for a line and column.
+        """
+        fn = self._fn
+
+        def run(text: str, pos: int) -> _Ok[Spanned[T_co]] | _Fail:
+            r = fn(text, pos)
+            if isinstance(r, _Fail):
+                return r
+            return _Ok(Spanned(r.value, pos, r.pos), r.pos, r.err)
+
+        return Parser(run)
+
+    def recognize(self) -> Parser[str]:
+        """Return the slice of input this parser matched instead of its value."""
+        fn = self._fn
+
+        def run(text: str, pos: int) -> _Ok[str] | _Fail:
+            r = fn(text, pos)
+            if isinstance(r, _Fail):
+                return r
+            return _Ok(text[pos : r.pos], r.pos, r.err)
+
+        return Parser(run)
+
     def label(self, name: str) -> Parser[T_co]:
         """Name this parser in error messages: ``expecting <name>``.
 
@@ -340,12 +419,19 @@ class Parser(Generic[T_co]):
         return many1(self)
 
     @overload
-    def optional(self) -> Parser[T_co | Nothing]: ...
+    def optional(self) -> Parser[T_co | None]: ...
     @overload
     def optional(self, default: U) -> Parser[T_co | U]: ...
-    def optional(self, default: Any = _MISSING) -> Parser[Any]:
-        """This parser, or ``default`` (``Nothing()`` if not given) without consuming input."""
+    def optional(self, default: Any = None) -> Parser[Any]:
+        """This parser, or ``default`` (``None`` if not given) without consuming input.
+
+        The function :func:`optionally` defaults to ``Nothing()`` instead, as in 0.x.
+        """
         return optionally(self, default)
+
+    def repeat(self, min: int, max: int | None = None) -> Parser[list[T_co]]:
+        """Between ``min`` and ``max`` repetitions (no upper bound if ``max`` is None)."""
+        return repeat(self, min, max)
 
     def sep_by(self, sep: Parser[Any]) -> Parser[list[T_co]]:
         """Zero or more of this parser separated by ``sep``."""
@@ -354,6 +440,18 @@ class Parser(Generic[T_co]):
     def sep_by1(self, sep: Parser[Any]) -> Parser[list[T_co]]:
         """One or more of this parser separated by ``sep``."""
         return sep_by1(sep, self)
+
+    def sep_end_by(self, sep: Parser[Any]) -> Parser[list[T_co]]:
+        """Zero or more of this parser separated, and optionally ended, by ``sep``."""
+        return sep_end_by(sep, self)
+
+    def end_by(self, sep: Parser[Any]) -> Parser[list[T_co]]:
+        """Zero or more of this parser, each followed by ``sep``."""
+        return end_by(sep, self)
+
+    def between(self, open_: Parser[Any], close: Parser[Any]) -> Parser[T_co]:
+        """This parser between ``open_`` and ``close``, keeping only its value."""
+        return open_.then(self).skip(close)
 
     def __repr__(self) -> str:
         kind = "suppressed " if self._suppressed else ""
@@ -841,6 +939,193 @@ def chainr1(parser: Parser[T], op: Parser[Callable[[T, T], T]]) -> Parser[T]:
         return _Ok(acc, pos, err)
 
     return Parser(run)
+
+
+def repeat(parser: Parser[T], min: int, max: int | None = None) -> Parser[list[T]]:
+    """Between ``min`` and ``max`` repetitions of ``parser`` (unbounded if ``max`` is None)."""
+    if min < 0 or (max is not None and max < min):
+        raise ValueError(f"repeat() needs 0 <= min <= max, got min={min}, max={max}")
+    fn = parser._fn
+
+    def run(text: str, pos: int) -> _Ok[list[T]] | _Fail:
+        values: list[T] = []
+        err: _Err | None = None
+        while max is None or len(values) < max:
+            r = fn(text, pos)
+            if isinstance(r, _Fail):
+                err = _merge(err, r.err)
+                if len(values) < min:
+                    return _Fail(err)
+                return _Ok(values, pos, err)
+            if r.pos == pos:
+                raise _no_progress("repeat", pos)
+            err = _merge(err, r.err)
+            values.append(r.value)
+            pos = r.pos
+        return _Ok(values, pos, err)
+
+    return Parser(run)
+
+
+def sep_end_by1(sep: Parser[Any], parser: Parser[T]) -> Parser[list[T]]:
+    """One or more ``parser`` separated by ``sep``, with an optional trailing ``sep``."""
+    pf = parser._fn
+    sf = sep._fn
+
+    def run(text: str, pos: int) -> _Ok[list[T]] | _Fail:
+        r = pf(text, pos)
+        if isinstance(r, _Fail):
+            return r
+        values = [r.value]
+        pos = r.pos
+        err = r.err
+        while True:
+            rs = sf(text, pos)
+            if isinstance(rs, _Fail):
+                return _Ok(values, pos, _merge(err, rs.err))
+            err = _merge(err, rs.err)
+            rp = pf(text, rs.pos)
+            if isinstance(rp, _Fail):
+                return _Ok(values, rs.pos, _merge(err, rp.err))
+            if rp.pos == pos:
+                raise _no_progress("sep_end_by", pos)
+            err = _merge(err, rp.err)
+            values.append(rp.value)
+            pos = rp.pos
+
+    return Parser(run)
+
+
+def sep_end_by(sep: Parser[Any], parser: Parser[T]) -> Parser[list[T]]:
+    """Zero or more ``parser`` separated by ``sep``, with an optional trailing ``sep``.
+
+    ``sep_end_by(symbol(","), item)`` reads ``a, b, c`` and ``a, b, c,``.
+    """
+    fn = sep_end_by1(sep, parser)._fn
+
+    def run(text: str, pos: int) -> _Ok[list[T]] | _Fail:
+        r = fn(text, pos)
+        if isinstance(r, _Fail):
+            return _Ok([], pos, r.err)
+        return r
+
+    return Parser(run)
+
+
+def end_by(sep: Parser[Any], parser: Parser[T]) -> Parser[list[T]]:
+    """Zero or more ``parser``, each followed by ``sep`` (statements ending in ``;``)."""
+    return many(parser.skip(sep))
+
+
+def end_by1(sep: Parser[Any], parser: Parser[T]) -> Parser[list[T]]:
+    """One or more ``parser``, each followed by ``sep``."""
+    return many1(parser.skip(sep))
+
+
+# --------------------------------------------------------------------------
+# Operator-precedence expressions
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Prefix(Generic[T]):
+    """A prefix operator for :func:`expression`, like unary ``-``. May repeat."""
+
+    op: Parser[Callable[[T], T]]
+
+
+@dataclass(frozen=True, slots=True)
+class Postfix(Generic[T]):
+    """A postfix operator for :func:`expression`, like factorial ``!``. May repeat."""
+
+    op: Parser[Callable[[T], T]]
+
+
+@dataclass(frozen=True, slots=True)
+class InfixL(Generic[T]):
+    """A left-associative binary operator: ``a - b - c`` is ``(a - b) - c``."""
+
+    op: Parser[Callable[[T, T], T]]
+
+
+@dataclass(frozen=True, slots=True)
+class InfixR(Generic[T]):
+    """A right-associative binary operator: ``a ^ b ^ c`` is ``a ^ (b ^ c)``."""
+
+    op: Parser[Callable[[T, T], T]]
+
+
+@dataclass(frozen=True, slots=True)
+class InfixN(Generic[T]):
+    """A non-associative binary operator: ``a < b`` parses, ``a < b < c`` is an error."""
+
+    op: Parser[Callable[[T, T], T]]
+
+
+Operator = Prefix[T] | Postfix[T] | InfixL[T] | InfixR[T] | InfixN[T]
+
+
+def _apply_unary(parts: tuple[list[Callable[[T], T]], T, list[Callable[[T], T]]]) -> T:
+    prefixes, value, postfixes = parts
+    for g in postfixes:
+        value = g(value)
+    for f in reversed(prefixes):
+        value = f(value)
+    return value
+
+
+def _level(term: Parser[T], ops: list[Operator[T]]) -> Parser[T]:
+    pre = [o.op for o in ops if isinstance(o, Prefix)]
+    post = [o.op for o in ops if isinstance(o, Postfix)]
+    left = [o.op for o in ops if isinstance(o, InfixL)]
+    right = [o.op for o in ops if isinstance(o, InfixR)]
+    non = [o.op for o in ops if isinstance(o, InfixN)]
+    if sum(1 for kind in (left, right, non) if kind) > 1:
+        raise ValueError("expression(): one precedence level cannot mix InfixL, InfixR and InfixN operators")
+    operand = term
+    if pre or post:
+        empty: Parser[list[Callable[[T], T]]] = pure([])
+        prefix_p = many(choice(pre)) if pre else empty
+        postfix_p = many(choice(post)) if post else empty
+        operand = seq(prefix_p, term, postfix_p).map(_apply_unary)
+    if left:
+        return chainl1(operand, choice(left))
+    if right:
+        return chainr1(operand, choice(right))
+    if non:
+        op = choice(non)
+        nonassoc_tail = seq(op, operand).skip(not_followed_by(op))
+
+        def tail(x: T) -> Parser[T]:
+            return nonassoc_tail.map(lambda t: t[0](x, t[1])) | pure(x)
+
+        return operand.bind(tail)
+    return operand
+
+
+def expression(term: Parser[T], table: Iterable[Iterable[Operator[T]]]) -> Parser[T]:
+    """Build an expression parser from ``term`` and an operator table.
+
+    ``table`` lists precedence levels from the tightest binding to the loosest;
+    each level is a list of :class:`Prefix`, :class:`Postfix`, :class:`InfixL`,
+    :class:`InfixR` or :class:`InfixN` operators. For parentheses, make ``term``
+    refer back to the result through a :class:`Forward`.
+
+    .. code-block:: python
+
+        expr = Forward()
+        term = lexeme(number) | expr.between(symbol("("), symbol(")"))
+        expr.define(expression(term, [
+            [InfixR(symbol("^").result(operator.pow))],
+            [Prefix(symbol("-").result(operator.neg))],
+            [InfixL(symbol("*").result(operator.mul)), InfixL(symbol("/").result(operator.truediv))],
+            [InfixL(symbol("+").result(operator.add)), InfixL(symbol("-").result(operator.sub))],
+        ]))
+    """
+    p = term
+    for level in table:
+        p = _level(p, list(level))
+    return p
 
 
 # --------------------------------------------------------------------------

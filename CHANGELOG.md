@@ -30,6 +30,24 @@ A rewrite of the engine for correctness, speed, typing and error messages. Most
 - `GrammarError` for grammars that would loop forever, such as `many(optionally(p))`.
 - Packaging (`pyproject.toml`), tests with Hypothesis property tests, GitHub
   Actions CI, examples (JSON, calculator, UUID, INI) and a benchmark.
+- `expression(term, table)` with `Prefix`, `Postfix`, `InfixL`, `InfixR` and
+  `InfixN` operators, for operator-precedence grammars.
+- `Lexer`, which bundles whitespace and comment skipping with `symbol`, `keyword`,
+  `identifier(reserved)`, `integer`, `number`, `string`, `parens`, `brackets`,
+  `braces`, `comma_sep` and `semi_sep`.
+- Text parsers: `identifier`, `keyword(word)`, `quoted_string(quote)` and
+  `string_literal` (escapes decoded), `skip_space(line_comment, block_comment)`,
+  and `chars(s, ignore_case=True)`.
+- Repetition: `repeat(p, min, max)`, `sep_end_by`, `sep_end_by1`, `end_by` and
+  `end_by1`, also as methods.
+- Parser methods: `starmap(f)`, `filter(pred, expected)`, `spanned()` (returns a
+  `Spanned` with `value`, `start` and `end`), `recognize()` and
+  `between(open, close)`, which keeps the middle value like `enclosed`.
+- `Parser.optional()` defaults to `None`. The `optionally(p)` function keeps the
+  0.x default of `Nothing()`.
+- Twenty-eight more examples, each tested, from CSV, TOML and XML to cron, semantic
+  versions, a Lisp, a template engine, a SQL `SELECT` engine and a
+  regular-expression engine. See `examples/README.md`.
 
 ### Fixed
 

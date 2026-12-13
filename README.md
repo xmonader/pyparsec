@@ -167,6 +167,39 @@ the JSON example with the default limit of 1000. Raise the limit if you need to
 parse deeper input. Repetition (`many`, `sep_by`, ...) is iterative and has no
 such limit.
 
+## Lexers and operator precedence
+
+`Lexer` bundles the usual tokens of a programming language: each one skips the
+whitespace and comments after it. `expression` builds an operator-precedence
+parser from a table of levels, listed from the tightest to the loosest:
+
+```python
+import operator
+
+from pyparsec import Forward, InfixL, InfixR, Lexer, Prefix, expression
+
+lex = Lexer(line_comment="#")
+expr = Forward()
+expr.define(
+    expression(
+        lex.number | lex.parens(expr),
+        [
+            [InfixR(lex.symbol("^").result(operator.pow))],
+            [Prefix(lex.symbol("-").result(operator.neg))],
+            [InfixL(lex.symbol("*").result(operator.mul)), InfixL(lex.symbol("/").result(operator.truediv))],
+            [InfixL(lex.symbol("+").result(operator.add)), InfixL(lex.symbol("-").result(operator.sub))],
+        ],
+    )
+)
+calculator = lex.space.then(expr)
+
+calculator.parse_all("2 ^ 3 ^ 2 - (1 + 2) * -4  # comment")  # 524
+```
+
+`InfixN` makes a non-associative operator, so `a < b < c` is an error, and
+`Postfix` handles operators such as `!`. The [tiny language](examples/tiny_lang.py)
+and [SQL](examples/sql_select.py) examples use both tools for a whole language.
+
 ## Reference
 
 ### Running
@@ -181,7 +214,7 @@ such limit.
 | Parser | Matches |
 | --- | --- |
 | `char(c)` | the character `c` |
-| `chars(s)`, `parse_string(s)` | the string `s`, as a whole |
+| `chars(s, ignore_case=False)`, `parse_string(s)` | the string `s`, as a whole |
 | `any_of(cs)`, `none_of(cs)` | one character in, or not in, `cs` |
 | `satisfy(pred, expected)` | one character for which `pred` is true |
 | `any_char` | any one character |
@@ -190,6 +223,9 @@ such limit.
 | `letters`, `word`, `digits`, `alphanumword` | runs of those, as strings |
 | `num_as_int`, `integer`, `number` | digits as `int`; a signed `int`; a JSON number as `int` or `float` |
 | `quotedword` | a word in matching `"` or `'` quotes |
+| `quoted_string(quote='"')`, `string_literal` | a quoted string with escapes (`\n`, `\t`, `\"`, `\xHH`, `\uHHHH`, ...), decoded |
+| `identifier`, `keyword(word)` | a Unicode identifier; `word` not followed by a letter, digit or `_`, then whitespace |
+| `skip_space(line_comment, block_comment)` | whitespace and comments, skipped |
 | `eof` | the end of input |
 | `position` | the current offset, consuming nothing |
 
@@ -204,26 +240,38 @@ such limit.
 | `a \| b`, `or_else(a, b)`, `choice([a, b, ...])` | the first that succeeds |
 | `many(p)`, `many1(p)` | a list of zero or more, or one or more, values |
 | `count(p, k)`, `n(p, k)`, `p * k` | a list of exactly `k` values |
+| `repeat(p, min, max=None)` | a list of `min` to `max` values |
 | `sep_by(sep, p)`, `sep_by1(sep, p)` | a list of `p` values; separators are dropped |
+| `sep_end_by(sep, p)`, `sep_end_by1(sep, p)` | the same, with an optional trailing separator |
+| `end_by(sep, p)`, `end_by1(sep, p)` | a list of `p` values, each followed by `sep` |
 | `many_till(p, end)` | a list of `p` values up to `end`, which is consumed |
 | `skip_many(p)` | `None` |
 | `optionally(p, default=Nothing())`, `option`, `p.optional()` | the value, or `default` |
 | `between(o, p, c)`, `surrounded_by(s, p)` | a token list of all three values |
 | `enclosed(o, p, c)` | `p`'s value |
 | `chainl1(p, op)`, `chainr1(p, op)` | `p` values combined left or right with the functions `op` returns |
+| `expression(term, table)` | an operator-precedence parser; the table holds `Prefix`, `Postfix`, `InfixL`, `InfixR` and `InfixN` levels |
 | `lookahead(p)`, `not_followed_by(p)` | a check that consumes nothing |
 | `until(p)`, `until_seq(s)` | a suppressed lookahead, for `a << until(b)` |
 | `lexeme(p)`, `symbol(s)`, `spaces` | `p` or `s` followed by skipped whitespace |
 | `pure(x)`, `fail(msg)` | always succeed with `x`, or always fail |
 | `Forward()`, `forward(f)` | recursive rules |
 | `generate` | the do-notation decorator |
+| `Lexer(line_comment, block_comment)` | `space`, `lexeme`, `symbol`, `keyword`, `identifier(reserved)`, `integer`, `number`, `string`, `parens`, `brackets`, `braces`, `comma_sep`, `semi_sep` |
 
 ### Parser methods
 
-`map(f)`, `bind(f)`, `result(x)`, `then(p)`, `skip(p)`, `label(name)`,
+`map(f)`, `starmap(f)` (call `f` with the items of a tuple), `bind(f)`,
+`result(x)`, `then(p)`, `skip(p)`, `between(open, close)` (keeps the middle),
+`filter(pred, expected)` (fail unless `pred(value)`), `spanned()` (a `Spanned`
+with `value`, `start` and `end`), `recognize()` (the matched text), `label(name)`,
 `hidden()`, `suppress()`, `group()`, `join(sep="")`, `many()`, `many1()`,
-`optional(default)`, `sep_by(sep)` and `sep_by1(sep)`. Use
-`Parser.from_function(fn, expected)` to write a primitive by hand.
+`repeat(min, max)`, `optional(default=None)`, `sep_by(sep)`, `sep_by1(sep)`,
+`sep_end_by(sep)` and `end_by(sep)`. Use `Parser.from_function(fn, expected)` to
+write a primitive by hand.
+
+The method `p.optional()` gives `None` when `p` does not match; the function
+`optionally(p)` keeps its 0.x default of `Nothing()`.
 
 ### Errors
 
@@ -235,14 +283,26 @@ such limit.
 
 ## Examples
 
-The [`examples`](examples) folder has complete, tested grammars:
+The [`examples`](examples) folder has more than thirty complete, tested programs;
+[its README](examples/README.md) lists them all. Start with
+[`tour.py`](examples/tour.py), which walks through the API one parser at a time.
+A few others:
 
-- [`json_parser.py`](examples/json_parser.py): RFC 8259 JSON, checked against the
-  standard library's `json` module with property tests.
-- [`arithmetic.py`](examples/arithmetic.py): a calculator with precedence,
-  right-associative `^` and unary minus, built on `chainl1` and `chainr1`.
-- [`ini_parser.py`](examples/ini_parser.py): INI files, written with `@generate`.
-- [`uuid_parser.py`](examples/uuid_parser.py): UUIDs with `p * n` and `>>`.
+- Data formats: [JSON](examples/json_parser.py), [CSV](examples/csv_parser.py),
+  [TOML](examples/toml_lite.py), [XML](examples/xml_lite.py), an
+  [indentation-based outline](examples/indentation.py) and
+  [Markdown to HTML](examples/markdown_lite.py). JSON, CSV and TOML are checked
+  against the standard library.
+- Everyday values: [semantic versions and ranges](examples/semver.py),
+  [ISO 8601](examples/iso8601.py), [cron](examples/cron.py),
+  [URLs](examples/url_parser.py), [email addresses](examples/email_address.py)
+  and [IPv4 networks](examples/ipv4.py).
+- Languages: a [Lisp](examples/lisp.py), a [small imperative language](examples/tiny_lang.py),
+  a [template engine](examples/template_engine.py), a
+  [SQL `SELECT` engine](examples/sql_select.py) and a
+  [regular-expression engine](examples/regex_engine.py) that never backtracks.
+- [Error messages](examples/error_messages.py): how to make errors read well, and
+  how to report every bad line in a file.
 
 ## Performance
 

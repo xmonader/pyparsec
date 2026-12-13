@@ -207,3 +207,7 @@ venv.bak/
 
 # mypy
 .mypy_cache/
+
+# Tool caches
+.ruff_cache/
+.pyright/

@@ -1,0 +1,99 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pyparsec"
+dynamic = ["version"]
+description = "Typed parser combinators for Python, in the style of Haskell's Parsec"
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+authors = [{ name = "Ahmed T. Youssef" }]
+requires-python = ">=3.10"
+dependencies = []
+keywords = ["parser", "parser-combinators", "parsec", "parsing"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Compilers",
+    "Topic :: Text Processing",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/xmonader/pyparsec"
+Changelog = "https://github.com/xmonader/pyparsec/blob/master/CHANGELOG.md"
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.100",
+    "mypy>=1.10",
+    "pyright>=1.1.380",
+    "pytest>=8",
+    "pytest-cov>=5",
+    "ruff>=0.6",
+    "typing-extensions>=4.6",
+]
+
+[tool.hatch.version]
+path = "pyparsec/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["pyparsec", "tests", "examples", "README.md", "CHANGELOG.md", "LICENSE"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["pyparsec"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+branch = true
+source = ["pyparsec"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 95
+exclude_also = ["@overload", "if TYPE_CHECKING:", "\\.\\.\\."]
+
+[tool.mypy]
+strict = true
+python_version = "3.10"
+files = ["pyparsec", "tests", "examples"]
+warn_unreachable = true
+
+[tool.pyright]
+include = ["pyparsec", "tests/typecheck_api.py"]
+pythonVersion = "3.10"
+typeCheckingMode = "strict"
+# The package shares its internal reply types between modules on purpose.
+reportPrivateUsage = false
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PL", "C4", "PIE", "PT", "RET", "N"]
+ignore = [
+    "PLR2004", # magic values in tests and examples
+    "PLR0911",
+    "PLR0913",
+    "PLR0915",
+    "PLC0415",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"pyparsec/pyparsec.py" = ["F403", "PLC0414"]
+"tests/*" = ["N802", "PLR0124"]

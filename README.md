@@ -1,198 +1,276 @@
 # pyparsec
-python parser combinators (parsec) library (under development)
+
+[![CI](https://github.com/xmonader/pyparsec/actions/workflows/ci.yml/badge.svg)](https://github.com/xmonader/pyparsec/actions/workflows/ci.yml)
+
+Typed parser combinators for Python, in the style of Haskell's
+[Parsec](https://hackage.haskell.org/package/parsec). Build parsers from small
+pieces, get back plain Python values, and get error messages that say where the
+input went wrong and what was expected there.
+
+```python
+from pyparsec import char, letters, many, whitespace
+
+greeting = letters >> char(",") >> many(whitespace) >> letters
+
+greeting.parse("Hello, World!")
+# Right(['Hello', ',', ' ', 'World'], remaining='!')
+
+greeting.parse_all("Hello, 42")
+# pyparsec.errors.ParseError: 1:8: unexpected '4', expecting letter or whitespace
+#   |
+# 1 | Hello, 42
+#   |        ^
+```
+
+- **Typed.** `Parser[T]` carries the type of its value. The package passes
+  `mypy --strict` and pyright strict and ships `py.typed`.
+- **Good errors.** Line, column, the offending line with a caret, and every
+  alternative that was expected at the failure point.
+- **No dependencies.** Pure Python, 3.10 to 3.14.
+- **No copying.** Parsers work on offsets into the input, so parsing does not
+  re-slice the string.
+
+## Install
+
+The name `pyparsec` on PyPI belongs to a different project, so install from
+GitHub:
+
+```sh
+pip install "git+https://github.com/xmonader/pyparsec"
+```
+
+## Running a parser
+
+```python
+from pyparsec import ParseError, Right, char
+
+a = char("a")
+
+a.parse("abc")  # Right('a', remaining='bc'); a("abc") is the same
+a.parse("xyz")  # Left("1:1: unexpected 'x', expecting 'a'")
+a.parse_all("a")  # 'a'; raises ParseError if it fails or input is left over
+
+res = a.parse("abc")
+if isinstance(res, Right):  # or simply: if res:
+    value, rest = res.unwrap()  # ('a', 'bc'); also res.value and res.remaining
+else:
+    print(res.error)  # a ParseError
+
+try:
+    a.parse_all("ab")
+except ParseError as err:
+    err.line, err.column  # (1, 2)
+    err.expected  # ('end of input',)
+    err.unexpected  # "'b'"
+    err.summary  # "1:2: unexpected 'b', expecting end of input"
+```
+
+`parse` matches a prefix and returns `Right` or `Left`. `parse_all` requires the
+whole input to match and either returns the value or raises.
+
+## Two ways to combine parsers
+
+### Token lists with `>>`
+
+`a >> b` runs `a` then `b` and collects their values into one flat list. This is
+the quickest way to write a small grammar and is pyparsec's original style.
+
+```python
+from pyparsec import char, letters, many, optionally, whitespace
+
+sentence = letters >> char(",").suppress() >> many(whitespace).suppress() >> letters >> optionally(char("!"))
+sentence.parse_all("Hello, World!")  # ['Hello', 'World', '!']
+```
+
+- List values are spliced into the token list. Call `.group()` on a parser to
+  keep its list as one nested token.
+- `.suppress()` leaves a parser's value out of the list. It returns a new parser
+  and does not change the original.
+- `a << b` runs both and keeps only `a`'s value.
+
+### Typed values with `then`, `skip`, `seq` and `@generate`
+
+For structured results, the typed combinators keep each value's type:
+
+```python
+from pyparsec import digits, letters, seq, symbol
+
+pair = seq(letters.skip(symbol("=")), digits.map(int))  # Parser[tuple[str, int]]
+pair.parse_all("width=80")  # ('width', 80)
+
+block = symbol("{").then(letters).skip(symbol("}"))  # Parser[str]
+```
+
+`@generate` gives a do-notation style for longer rules. Each `yield` runs a
+parser and evaluates to its value:
+
+```python
+from pyparsec import char, generate, letters, num_as_int
+
+
+@generate
+def assignment():
+    name = yield letters
+    yield char("=")
+    value = yield num_as_int
+    return (name, value)
+
+
+assignment.parse_all("x=42")  # ('x', 42)
+```
+
+## Choice, backtracking and error messages
+
+`a | b` tries `a`, and if it fails tries `b` from the same position, however much
+of the input `a` had read. There is no `try`/`attempt` to remember.
+
+When everything fails, the error is the one that got furthest into the input,
+and the expectations of all failures at that point are merged:
+
+```python
+from pyparsec import char, digit, many
+
+(many(digit) >> char(";")).parse_all("12x")
+# ParseError: 1:3: unexpected 'x', expecting ';' or digit
+```
+
+Use `.label("name")` to replace low-level expectations with a name, and
+`.hidden()` to leave a parser, such as whitespace, out of the list altogether
+(`spaces`, `lexeme` and `symbol` are already hidden):
+
+```python
+from pyparsec import regex
+
+identifier = regex(r"[a-z_][a-z0-9_]*").label("identifier")
+```
+
+## Recursive grammars
+
+Use `Forward` for a rule that refers to itself:
+
+```python
+from pyparsec import Forward, enclosed, num_as_int, sep_by, symbol
+
+value = Forward()
+array = enclosed(symbol("["), sep_by(symbol(","), value), symbol("]"))
+value.define(num_as_int | array)
+
+value.parse_all("[1,[2,3],[]]")  # [1, [2, 3], []]
+```
+
+`forward(lambda: ...)` does the same with a function that returns the parser on
+first use.
+
+Each level of nesting uses several Python stack frames, so the nesting depth of
+recursive grammars is limited by `sys.getrecursionlimit()`: about 100 levels for
+the JSON example with the default limit of 1000. Raise the limit if you need to
+parse deeper input. Repetition (`many`, `sep_by`, ...) is iterative and has no
+such limit.
+
+## Reference
+
+### Running
+
+| Call | Result |
+| --- | --- |
+| `p.parse(text)`, `p(text)`, `run_parser(p, text)` | `Right(value, remaining)` or `Left(error)` |
+| `p.parse_all(text)` | the value, or raises `ParseError`; the input must be fully consumed |
+
+### Characters and strings
+
+| Parser | Matches |
+| --- | --- |
+| `char(c)` | the character `c` |
+| `chars(s)`, `parse_string(s)` | the string `s`, as a whole |
+| `any_of(cs)`, `none_of(cs)` | one character in, or not in, `cs` |
+| `satisfy(pred, expected)` | one character for which `pred` is true |
+| `any_char` | any one character |
+| `regex(pattern, flags=0, group=0)` | a regular expression at the current position |
+| `letter`, `lletter`, `uletter`, `digit`, `whitespace` | one ASCII letter, lowercase letter, uppercase letter, digit or whitespace character |
+| `letters`, `word`, `digits`, `alphanumword` | runs of those, as strings |
+| `num_as_int`, `integer`, `number` | digits as `int`; a signed `int`; a JSON number as `int` or `float` |
+| `quotedword` | a word in matching `"` or `'` quotes |
+| `eof` | the end of input |
+| `position` | the current offset, consuming nothing |
+
+### Combinators
+
+| Combinator | Result |
+| --- | --- |
+| `a >> b`, `and_then(a, b)` | a flat token list of both values |
+| `a << b`, `a.skip(b)` | `a`'s value |
+| `a.then(b)` | `b`'s value |
+| `seq(a, b, ...)` | a tuple of the values |
+| `a \| b`, `or_else(a, b)`, `choice([a, b, ...])` | the first that succeeds |
+| `many(p)`, `many1(p)` | a list of zero or more, or one or more, values |
+| `count(p, k)`, `n(p, k)`, `p * k` | a list of exactly `k` values |
+| `sep_by(sep, p)`, `sep_by1(sep, p)` | a list of `p` values; separators are dropped |
+| `many_till(p, end)` | a list of `p` values up to `end`, which is consumed |
+| `skip_many(p)` | `None` |
+| `optionally(p, default=Nothing())`, `option`, `p.optional()` | the value, or `default` |
+| `between(o, p, c)`, `surrounded_by(s, p)` | a token list of all three values |
+| `enclosed(o, p, c)` | `p`'s value |
+| `chainl1(p, op)`, `chainr1(p, op)` | `p` values combined left or right with the functions `op` returns |
+| `lookahead(p)`, `not_followed_by(p)` | a check that consumes nothing |
+| `until(p)`, `until_seq(s)` | a suppressed lookahead, for `a << until(b)` |
+| `lexeme(p)`, `symbol(s)`, `spaces` | `p` or `s` followed by skipped whitespace |
+| `pure(x)`, `fail(msg)` | always succeed with `x`, or always fail |
+| `Forward()`, `forward(f)` | recursive rules |
+| `generate` | the do-notation decorator |
+
+### Parser methods
+
+`map(f)`, `bind(f)`, `result(x)`, `then(p)`, `skip(p)`, `label(name)`,
+`hidden()`, `suppress()`, `group()`, `join(sep="")`, `many()`, `many1()`,
+`optional(default)`, `sep_by(sep)` and `sep_by1(sep)`. Use
+`Parser.from_function(fn, expected)` to write a primitive by hand.
+
+### Errors
+
+- `ParseError` has `line` and `column` (1-based, counted in characters), `pos`
+  (the offset), `expected`, `unexpected`, `messages`, `summary` and
+  `source_line`. `str(error)` gives the report with a caret.
+- `GrammarError` is raised for a grammar that cannot work, such as `many(p)`
+  where `p` can succeed without consuming input, which would loop forever.
 
 ## Examples
 
-```ipython
+The [`examples`](examples) folder has complete, tested grammars:
 
-In [2]: from pyparsec import *
+- [`json_parser.py`](examples/json_parser.py): RFC 8259 JSON, checked against the
+  standard library's `json` module with property tests.
+- [`arithmetic.py`](examples/arithmetic.py): a calculator with precedence,
+  right-associative `^` and unary minus, built on `chainl1` and `chainr1`.
+- [`ini_parser.py`](examples/ini_parser.py): INI files, written with `@generate`.
+- [`uuid_parser.py`](examples/uuid_parser.py): UUIDs with `p * n` and `>>`.
 
-In [3]: aparser = char("a")
+## Performance
 
-In [4]: bparser = char("b")
+The [JSON benchmark](benchmarks/bench_json.py) parses about 1 MiB/s on CPython
+3.13 on a small cloud VM. Character-by-character combinators are the slow path.
+`regex` is much faster for tokens such as numbers, identifiers and strings, and
+the examples use it that way.
 
-In [5]: aparser("abc")
-Out[5]: (Right ('a', 'bc'))
+## Upgrading from 0.x
 
-In [6]: bparser("abc")
-Out[6]: <pyparsec.pyparsec.Left at 0x7f5fdd6746a0>
+1.0 keeps most of the 0.x API, but `many`, `many1` and `p * n` now return lists,
+`map` passes the value itself instead of a one-item list, and `<<` keeps only its
+left value. The [changelog](CHANGELOG.md) lists every change and what to do.
 
-In [7]: bparser("bca")
-Out[7]: (Right ('b', 'ca'))
-```
-so to create a parser for 1 character you use `char`
-and to run parser you call it with input string 
+## Development
 
-```ipython
-In [8]: aparser.parse("abc")
-Out[8]: (Right ('a', 'bc'))
-
-In [9]: aparser("abc")
-Out[9]: (Right ('a', 'bc'))
-
-In [10]: run_parser(aparser, "abc")
-Out[10]: (Right ('a', 'bc'))
-```
-using `__call__` is the same as calling `.parse` or calling `run_parser` directly
-
-### you can combine parsers using `>>`
-
-```ipython
-In [12]: abparser = aparser >> bparser
-
-In [13]: abparser.parse("abc")
-Out[13]: (Right (['a', 'b'], 'c'))
-
-In [14]: abparser.parse("bca")
-Out[14]: <pyparsec.pyparsec.Left at 0x7f5fdd58ab38>
-```
-`aparser >> bparser` is read `aparser is followed by bparser`
-
-### How about Or? can we do ors?
-```
-In [15]: aorb = aparser | bparser
-
-In [16]: aorb.parse("adef")
-Out[16]: (Right ('a', 'def'))
-
-In [17]: aorb.parse("bdef")
-Out[17]: (Right ('b', 'def'))
+```sh
+pip install -e . --group dev    # needs pip 25.1 or newer
+pytest --cov                    # tests, including Hypothesis property tests
+mypy                            # strict; also checks the tests and examples
+pyright
+ruff check . && ruff format --check .
+python benchmarks/bench_json.py
 ```
 
-### Parsing greetings
+CI runs these on every push and pull request, with tests on Python 3.10 to 3.14
+on Linux and on Python 3.13 on macOS and Windows.
 
-```ipython
+## License
 
-In [2]: from pyparsec import *
-
-In [3]: sentp = letters >> char(",") >> many(whitespace) >> letters >> optionally(char("!"))
-
-In [4]: sent = "Hello, World!"
-
-In [5]: sentp.parse(sent)
-Out[5]: (Right (['Hello', ',', ' ', 'World', '!'], ''))
-```
-
-
-### transform!
-```ipython
-In [8]: sentp = letters.map(lambda l: "".join(l).upper()) >> char(",") >> many(whitespace) >> letters >> optionally(char("!"))
-
-In [9]: sentp.parse(sent)
-Out[9]: (Right (['HELLO', ',', ' ', 'World', '!'], ''))
-```
-you can map a function to be applied on a `list` parsed by a parser.
-
-
-### suppress
-you can also suppress certain parsed values 
-```
-In [12]: sentp = letters.map(lambda l: "".join(l).upper()) >> char(",").suppress() >> many(whitespace).suppress() >> letters >> optionally(char("!")).suppress()
-
-In [13]: sentp.parse(sent)
-Out[13]: (Right (['HELLO', 'World'], ''))
-```
-
-```
-In [17]: lowerparser = anyOf(string.ascii_lowercase)
-In [18]: singlequote = char('"')
-
-In [20]: quotedword = between(singlequote, many1(lowerparser), singlequote)
-    ...: print(quotedword('"abc"'))
-
-(Right (['"', 'abc', '"'], ''))
-```
-
-```ipython
-In [23]: digitparser = anyOf(string.digits)
-    ...:
-
-In [24]: adigitlist = sepBy(whitespace.suppress(), digitparser)
-    ...:
-
-In [25]: print(run_parser(adigitlist, '1 2 3 4 5'))
-    ...:
-(Right (['1', '2', '3', '4', '5'], ''))
-```
-
-### forward declarations
-```ipython
-In [4]: valp = forward(lambda:  digits | listp)
-   ...: listp = char("[") >> sepBy(char(",").suppress(),many(valp)) >> char("]")
-   ...:
-   ...: print(run_parser(valp, "4"))
-   ...: print(valp("[8,6,7]"))
-   ...: print(valp("[1,2,[1,2]]"))
-   ...:
-(Right ('4', ''))
-(Right (['[', '8', '6', '7', ']'], ''))
-(Right (['[', '1', '2', '[', '1', '2', ']', ']'], ''))
-
-```
-
-### builtins
-```ipython
-In [1]: from pyparsec import *
-
-In [2]: letter("abc")
-Out[2]: (Right ('a', 'bc'))
-
-In [3]: letters("abc")
-Out[3]: (Right ('abc', ''))
-
-In [4]: word("abc")
-Out[4]: (Right ('abc', ''))
-
-In [5]: word("123")
-Out[5]: <pyparsec.pyparsec.Left at 0x7fea1904c048>
-
-In [6]: digits("123")
-Out[6]: (Right ('123', ''))
-
-In [7]: digits_as_int("123")
-Out[7]: (Right (123, ''))
-
-In [8]: quotedword('"Hello, World"')
-Out[8]: <pyparsec.pyparsec.Left at 0x7fea1904f7b8>
-
-In [9]: quotedword('"Hello"')
-Out[9]: (Right (['"', 'Hello', '"'], ''))
-
-```
-
-### untils
-
-```ipython
-In [2]: ifstmt = chars("IF") >> many1( word | whitespace) << until(char(":"))
-
-In [4]: ifstmt.parse("IF x is ok:")
-Out[4]: (Right (['IF', ' x is ok'], ':'))
-
-In [5]: ifstmt.parse("IF x is ok:")
-Out[5]: (Right (['IF', ' x is ok'], ':'))
-
-In [6]: ifstmt = chars("IF") >> many1( word | whitespace) << until(char(":")) >> char(":")
-
-In [7]: ifstmt.parse("IF x is ok:")
-Out[7]: (Right (['IF', ' x is ok', ':'], ''))
-```
-
-### parsing uuids
-```ipython
-
-In [1]: from pyparsec import *
-
-In [2]: hexstr = any_of(string.hexdigits)
-
-In [3]: s = "db9674c4-72a9-4ab9-9ddd-1d641a37cde4"
-
-In [4]: uuidparser =((hexstr*8) >> char("-") >> (hexstr*4) >> char("-") >>  (hexstr*4) >> char("-") >> (hexstr*4) >> char("-") >> (hexstr*12))
-
-In [5]: uuidparser(s)
-Out[5]: (Right (['db9674c4', '-', '72a9', '-', '4ab9', '-', '9ddd', '-', '1d641a37cde4'], ''))
-
-In [7]: uuidparser(s[1:5])
-Out[7]: (Left Failed at both)
-```
-
-> It's not production ready, please use pyparsing instead or send me PRs to make it better :)
+BSD 3-Clause. See [LICENSE](LICENSE).

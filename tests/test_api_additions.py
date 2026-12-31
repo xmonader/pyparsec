@@ -12,6 +12,7 @@ from pyparsec import (
     InfixL,
     InfixN,
     InfixR,
+    Left,
     Lexer,
     ParseError,
     Postfix,
@@ -87,6 +88,18 @@ def test_expression_non_associative_chain_is_an_error() -> None:
     with pytest.raises(ParseError) as info:
         calc().parse_all("1 < 2 < 3")
     assert info.value.column == 7
+
+
+@pytest.mark.parametrize("text", ["1 < 2 < 3", "1 < 2 = 3"])
+def test_expression_non_associative_prefix_error(text: str) -> None:
+    result = calc().parse(text)
+    assert isinstance(result, Left)
+    assert result.error.column == 7
+
+
+def test_expression_leaves_incomplete_operator_for_outer_parser() -> None:
+    assert calc().parse("1 <") == Right(1, "<")
+    assert calc().skip(symbol("<")).parse_all("1 <") == 1
 
 
 def test_expression_errors() -> None:
@@ -186,6 +199,11 @@ def test_quoted_string() -> None:
     assert string_literal.parse_all(r'"a\nb\t\"\\\/\b\f\r\0\x41é"') == 'a\nb\t"\\/\b\f\r\0Aé'
     assert quoted_string("'").parse_all(r"'it\'s'") == "it's"
     assert string_literal.parse_all('""') == ""
+
+
+def test_quoted_string_custom_delimiter() -> None:
+    assert quoted_string("`").parse(r"`foo\`bar`!") == Right("foo`bar", "!")
+    assert quoted_string("x").parse_all(r"x\x41x") == "A"
 
 
 @pytest.mark.parametrize(

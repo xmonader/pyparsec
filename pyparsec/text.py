@@ -303,7 +303,8 @@ def quoted_string(quote: str = '"', expected: str = "string") -> Parser[str]:
     is the unescaped text.
 
     Escapes: ``\\n \\t \\r \\b \\f \\0 \\\\ \\/ \\' \\"``, ``\\xHH`` and
-    ``\\uHHHH``. A raw newline inside the string is an error.
+    ``\\uHHHH``. A backslash can also escape the chosen quote character
+    when it does not start one of these escapes. A raw newline is an error.
     """
     if len(quote) != 1:
         raise ValueError(f"quoted_string() needs a single quote character, got {quote!r}")
@@ -341,6 +342,10 @@ def quoted_string(quote: str = '"', expected: str = "string") -> Parser[str]:
             if width and len(digits_) == width and all(d in _HEX for d in digits_):
                 out.append(chr(int(digits_, 16)))
                 i += 2 + width
+                continue
+            if e == quote:
+                out.append(quote)
+                i += 2
                 continue
             found = text[i : i + 2 + (width or 0)]
             return _Fail(_Err(i, exp_escape, repr(found)))

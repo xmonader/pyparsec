@@ -1094,10 +1094,17 @@ def _level(term: Parser[T], ops: list[Operator[T]]) -> Parser[T]:
         return chainr1(operand, choice(right))
     if non:
         op = choice(non)
-        nonassoc_tail = seq(op, operand).skip(not_followed_by(op))
+        rest = seq(op, operand).optional()
+        end = not_followed_by(op)
 
         def tail(x: T) -> Parser[T]:
-            return nonassoc_tail.map(lambda t: t[0](x, t[1])) | pure(x)
+            def finish(pair: tuple[Callable[[T, T], T], T] | None) -> Parser[T]:
+                if pair is None:
+                    return pure(x)
+                f, y = pair
+                return end.map(lambda _: f(x, y))
+
+            return rest.bind(finish)
 
         return operand.bind(tail)
     return operand
